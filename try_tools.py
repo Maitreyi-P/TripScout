@@ -2,6 +2,10 @@ import argparse
 import json
 import logging
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from local_tools import get_weekends
 from destinations import DESTINATIONS
 from mcp_server.server import get_typical_weather, search_flights

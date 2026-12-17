@@ -2,6 +2,7 @@ import calendar
 import hashlib
 from datetime import date, datetime
 
+import cache
 import httpx
 from destinations import DESTINATIONS
 from fast_flights import FlightQuery, FlightsNotFound, Passengers, create_query, get_flights
@@ -31,12 +32,22 @@ def search_flights(
         ret = datetime.strptime(return_date, "%Y-%m-%d").date()
     except ValueError:
         return {"error": "Dates must be in YYYY-MM-DD format."}
-    if depart < date.today():
-        return {"error": "depart_date is in the past."}
     if ret <= depart:
         return {"error": "return_date must be after depart_date."}
 
     origin, destination = origin.strip().upper(), destination.strip().upper()
+    mode = cache.get_mode()
+    key = f"{origin}_{destination}_{depart_date}_{return_date}_{'nonstop' if nonstop_only else 'any'}"
+    if mode == "cached":
+        return cache.load("flights", key) or cache.miss_error(
+            f"{origin}-{destination} {depart_date} to {return_date}"
+            + (" nonstop" if nonstop_only else "")
+        )
+    if mode != "live":
+        return {"error": f"Unknown TRIPSCOUT_MODE '{mode}'. Use 'live' or 'cached'."}
+    if depart < date.today():
+        return {"error": "depart_date is in the past."}
+
     try:
         query = create_query(
             flights=[
@@ -69,14 +80,14 @@ def search_flights(
             continue
         first, last = r.flights[0], r.flights[-1]
         h, m = first.departure.time
-        key = "|".join(
+        option_key = "|".join(
             [origin, destination, depart_date, return_date, ",".join(r.airlines)]
             + [f"{_fmt(f.departure)}>{_fmt(f.arrival)}" for f in r.flights]
             + [str(r.price)]
         )
         options.append(
             {
-                "option_id": hashlib.sha1(key.encode()).hexdigest()[:10],
+                "option_id": hashlib.sha1(option_key.encode()).hexdigest()[:10],
                 "price_usd": r.price,
                 "airlines": list(r.airlines),
                 "stops": stops,
@@ -88,7 +99,10 @@ def search_flights(
     options.sort(key=lambda o: o["price_usd"])
     if not options:
         return {"error": f"No flights found for {origin}-{destination}."}
-    return {"options": options[:5]}
+    result = {"options": options[:5]}
+    cache.save("flights", key, {"origin": origin, "destination": destination, "depart_date": depart_date,
+                                "return_date": return_date, "nonstop_only": nonstop_only}, result)
+    return result
 
 
 @server.tool()
@@ -101,6 +115,13 @@ def get_typical_weather(airport: str, month: int) -> dict:
         return {"error": f"{airport} is not a candidate destination."}
     if not 1 <= month <= 12:
         return {"error": "month must be between 1 and 12."}
+
+    mode = cache.get_mode()
+    key = f"{airport}_{month:02d}"
+    if mode == "cached":
+        return cache.load("weather", key) or cache.miss_error(f"{airport} weather for month {month}")
+    if mode != "live":
+        return {"error": f"Unknown TRIPSCOUT_MODE '{mode}'. Use 'live' or 'cached'."}
 
     year = date.today().year - 1
     last_day = calendar.monthrange(year, month)[1]
@@ -128,7 +149,7 @@ def get_typical_weather(airport: str, month: int) -> dict:
     if not highs or not lows:
         return {"error": f"No weather data for {airport} in {year}-{month:02d}."}
     rain = [p for p in daily["precipitation_sum"] if p is not None]
-    return {
+    result = {
         "airport": airport,
         "city": dest["city"],
         "month": month,
@@ -138,6 +159,8 @@ def get_typical_weather(airport: str, month: int) -> dict:
         "rainy_days": sum(1 for p in rain if p >= 1.0),
         "days_sampled": len(highs),
     }
+    cache.save("weather", key, {"airport": airport, "month": month}, result)
+    return result
 
 
 if __name__ == "__main__":

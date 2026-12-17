@@ -8,9 +8,11 @@ from mcp.client.stdio import StdioServerParameters
 from openai import AsyncOpenAI
 
 from local_tools import get_weekends
+from cache import get_mode
 from guardrails import MAX_STEPS, Guardrails, fallback_plan, warn
 from plan import TripPlan, tool_schema
 from system_prompt import build_system_prompt
+from tracing import Tracer
 
 MODEL = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-120b"
 ROOT = Path(__file__).parent
@@ -76,8 +78,20 @@ def parse_args(raw: str | None) -> dict:
 
 
 async def run_agent(user_request: str) -> TripPlan:
+    tracer = Tracer()
+    tracer.log("run_start", request=user_request, mode=get_mode(), model=MODEL)
+    plan = await _run(user_request, tracer)
+    tracer.log("final_plan", plan=plan.model_dump())
+    print(f"\033[2mTrace: {tracer.path.relative_to(ROOT)}\033[0m")
+    return plan
+
+
+async def _run(user_request: str, tracer: Tracer) -> TripPlan:
     server = StdioServerParameters(
-        command=sys.executable, args=["-m", "mcp_server.server"], cwd=str(ROOT)
+        command=sys.executable,
+        args=["-m", "mcp_server.server"],
+        cwd=str(ROOT),
+        env={"TRIPSCOUT_MODE": get_mode()},
     )
     llm = AsyncOpenAI(base_url="https://api.groq.com/openai/v1", api_key=os.environ["GROQ_API_KEY"])
     guard = Guardrails()
@@ -151,6 +165,8 @@ async def run_agent(user_request: str) -> TripPlan:
                 if name == "submit_plan" and not blocked:
                     print(f"→ submit_plan(status={args.get('status')!r}, {len(args.get('options') or [])} option(s))")
                     plan, problems = guard.check_plan(args)
+                    tracer.log("tool_call", step=step, name=name, args=args,
+                               result={"accepted": not problems, "problems": problems})
                     if plan:
                         print("  ← plan accepted" if not problems else "  ← plan rejected twice")
                         return plan
@@ -169,6 +185,7 @@ async def run_agent(user_request: str) -> TripPlan:
                         if name == "search_flights":
                             guard.record_search(args, result)
                     print(f"  ← {summarize(name, result)}")
+                    tracer.log("tool_call", step=step, name=name, args=args, result=result, blocked=bool(blocked))
 
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)})
 
