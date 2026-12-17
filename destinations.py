@@ -1,0 +1,17 @@
+DESTINATIONS = {
+    "MIA": {"city": "Miami", "lat": 25.79, "lon": -80.29, "vibe": "Beaches, nightlife and Cuban food."},
+    "JFK": {"city": "New York", "lat": 40.64, "lon": -73.78, "vibe": "Museums, shows and endless food."},
+    "MSY": {"city": "New Orleans", "lat": 29.99, "lon": -90.26, "vibe": "Live jazz, Creole food and French Quarter strolls."},
+    "BNA": {"city": "Nashville", "lat": 36.12, "lon": -86.68, "vibe": "Live music, hot chicken and honky-tonks."},
+    "AUS": {"city": "Austin", "lat": 30.19, "lon": -97.67, "vibe": "Tacos, live music and lakeside hangouts."},
+    "DEN": {"city": "Denver", "lat": 39.86, "lon": -104.67, "vibe": "Mountain views, craft beer and day hikes."},
+    "LAS": {"city": "Las Vegas", "lat": 36.08, "lon": -115.15, "vibe": "Shows, casinos and desert day trips."},
+    "PHX": {"city": "Phoenix", "lat": 33.43, "lon": -112.01, "vibe": "Desert sun, hiking and spa resorts."},
+    "SAN": {"city": "San Diego", "lat": 32.73, "lon": -117.19, "vibe": "Mild weather, beaches and fish tacos."},
+    "SEA": {"city": "Seattle", "lat": 47.45, "lon": -122.31, "vibe": "Coffee, waterfront markets and mountain scenery."},
+    "ATL": {"city": "Atlanta", "lat": 33.64, "lon": -84.43, "vibe": "Southern food, museums and neighborhood walks."},
+    "DCA": {"city": "Washington DC", "lat": 38.85, "lon": -77.04, "vibe": "Free museums, monuments and great dining."},
+    "BOS": {"city": "Boston", "lat": 42.36, "lon": -71.01, "vibe": "History, seafood and walkable neighborhoods."},
+    "PDX": {"city": "Portland", "lat": 45.59, "lon": -122.60, "vibe": "Food carts, bookstores and nearby waterfalls."},
+    "SAV": {"city": "Savannah", "lat": 32.13, "lon": -81.20, "vibe": "Historic squares, Southern charm and slow strolls."},
+}

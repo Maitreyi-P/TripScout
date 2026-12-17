@@ -1,6 +1,9 @@
+import calendar
 import hashlib
 from datetime import date, datetime
 
+import httpx
+from destinations import DESTINATIONS
 from fast_flights import FlightQuery, FlightsNotFound, Passengers, create_query, get_flights
 from mcp.server.mcpserver import MCPServer
 
@@ -86,6 +89,55 @@ def search_flights(
     if not options:
         return {"error": f"No flights found for {origin}-{destination}."}
     return {"options": options[:5]}
+
+
+@server.tool()
+def get_typical_weather(airport: str, month: int) -> dict:
+    """Typical weather for a candidate destination airport in a month (1-12),
+    based on that month last year. A rainy day has at least 1 mm of precipitation."""
+    airport = airport.strip().upper()
+    dest = DESTINATIONS.get(airport)
+    if dest is None:
+        return {"error": f"{airport} is not a candidate destination."}
+    if not 1 <= month <= 12:
+        return {"error": "month must be between 1 and 12."}
+
+    year = date.today().year - 1
+    last_day = calendar.monthrange(year, month)[1]
+    try:
+        resp = httpx.get(
+            "https://archive-api.open-meteo.com/v1/archive",
+            params={
+                "latitude": dest["lat"],
+                "longitude": dest["lon"],
+                "start_date": f"{year}-{month:02d}-01",
+                "end_date": f"{year}-{month:02d}-{last_day:02d}",
+                "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum",
+                "temperature_unit": "fahrenheit",
+                "timezone": "auto",
+            },
+            timeout=15,
+        )
+        resp.raise_for_status()
+        daily = resp.json()["daily"]
+    except Exception as e:
+        return {"error": f"Weather lookup failed: {e}"}
+
+    highs = [t for t in daily["temperature_2m_max"] if t is not None]
+    lows = [t for t in daily["temperature_2m_min"] if t is not None]
+    if not highs or not lows:
+        return {"error": f"No weather data for {airport} in {year}-{month:02d}."}
+    rain = [p for p in daily["precipitation_sum"] if p is not None]
+    return {
+        "airport": airport,
+        "city": dest["city"],
+        "month": month,
+        "year_sampled": year,
+        "avg_high_f": round(sum(highs) / len(highs), 1),
+        "avg_low_f": round(sum(lows) / len(lows), 1),
+        "rainy_days": sum(1 for p in rain if p >= 1.0),
+        "days_sampled": len(highs),
+    }
 
 
 if __name__ == "__main__":
