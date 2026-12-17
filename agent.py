@@ -77,8 +77,8 @@ def parse_args(raw: str | None) -> dict:
     return args if isinstance(args, dict) else {}
 
 
-async def run_agent(user_request: str) -> TripPlan:
-    tracer = Tracer()
+async def run_agent(user_request: str, tracer: Tracer | None = None) -> TripPlan:
+    tracer = tracer or Tracer()
     tracer.log("run_start", request=user_request, mode=get_mode(), model=MODEL)
     plan = await _run(user_request, tracer)
     tracer.log("final_plan", plan=plan.model_dump())
