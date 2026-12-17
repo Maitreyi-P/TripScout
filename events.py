@@ -10,6 +10,8 @@ FORMATS = {
     "call": lambda t: f"→ {t}",
     "result": lambda t: f"  ← {t}",
     "guardrail": lambda t: f"{YELLOW}! guardrail: {t}{RESET}",
+    "wait": lambda t: f"{YELLOW}{t}{RESET}",
+    "stats": lambda t: f"{DIM}{t}{RESET}",
     "trace": lambda t: f"{DIM}Trace: {t}{RESET}",
 }
 

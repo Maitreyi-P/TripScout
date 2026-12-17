@@ -1,4 +1,6 @@
+import asyncio
 import calendar
+import functools
 import hashlib
 from datetime import date, datetime
 
@@ -11,13 +13,24 @@ from mcp.server.mcpserver import MCPServer
 server = MCPServer("tripscout-flights")
 
 
+def slim_flights(result: dict) -> dict:
+    keep = ("option_id", "price_usd", "airlines", "stops", "red_eye")
+    options = [
+        {**{k: o[k] for k in keep}, "outbound_departure": o["departure"]} for o in result["options"][:3]
+    ]
+    return {"options": options}
+
+
+def slim_weather(result: dict) -> dict:
+    return {k: result[k] for k in ("avg_high_f", "avg_low_f", "rainy_days")}
+
+
 def _fmt(dt):
     y, m, d = dt.date
     h, mi = dt.time
     return f"{y:04d}-{m:02d}-{d:02d} {h:02d}:{mi:02d}"
 
 
-@server.tool()
 def search_flights(
     origin: str,
     destination: str,
@@ -26,7 +39,7 @@ def search_flights(
     nonstop_only: bool = False,
 ) -> dict:
     """Search round-trip economy flights for 1 adult. Dates are YYYY-MM-DD.
-    Returns the 5 cheapest options (price_usd is the round-trip total)."""
+    Returns the 3 cheapest options (price_usd is the round-trip total)."""
     try:
         depart = datetime.strptime(depart_date, "%Y-%m-%d").date()
         ret = datetime.strptime(return_date, "%Y-%m-%d").date()
@@ -37,12 +50,14 @@ def search_flights(
 
     origin, destination = origin.strip().upper(), destination.strip().upper()
     mode = cache.get_mode()
-    key = f"{origin}_{destination}_{depart_date}_{return_date}_{'nonstop' if nonstop_only else 'any'}"
+    key = cache.flights_key(origin, destination, depart_date, return_date, nonstop_only)
     if mode == "cached":
-        return cache.load("flights", key) or cache.miss_error(
-            f"{origin}-{destination} {depart_date} to {return_date}"
-            + (" nonstop" if nonstop_only else "")
-        )
+        data = cache.load("flights", key)
+        if data is None:
+            return cache.miss_error(
+                f"{origin}-{destination} {depart_date} to {return_date}" + (" nonstop" if nonstop_only else "")
+            )
+        return slim_flights(data)
     if mode != "live":
         return {"error": f"Unknown TRIPSCOUT_MODE '{mode}'. Use 'live' or 'cached'."}
     if depart < date.today():
@@ -101,11 +116,10 @@ def search_flights(
         return {"error": f"No flights found for {origin}-{destination}."}
     result = {"options": options[:5]}
     cache.save("flights", key, {"origin": origin, "destination": destination, "depart_date": depart_date,
-                                "return_date": return_date, "nonstop_only": nonstop_only}, result)
-    return result
+                                "return_date": return_date, "nonstop_only": nonstop_only}, result, url=query.url())
+    return slim_flights(result)
 
 
-@server.tool()
 def get_typical_weather(airport: str, month: int) -> dict:
     """Typical weather for a candidate destination airport in a month (1-12),
     based on that month last year. A rainy day has at least 1 mm of precipitation."""
@@ -119,7 +133,8 @@ def get_typical_weather(airport: str, month: int) -> dict:
     mode = cache.get_mode()
     key = f"{airport}_{month:02d}"
     if mode == "cached":
-        return cache.load("weather", key) or cache.miss_error(f"{airport} weather for month {month}")
+        data = cache.load("weather", key)
+        return slim_weather(data) if data else cache.miss_error(f"{airport} weather for month {month}")
     if mode != "live":
         return {"error": f"Unknown TRIPSCOUT_MODE '{mode}'. Use 'live' or 'cached'."}
 
@@ -160,7 +175,19 @@ def get_typical_weather(airport: str, month: int) -> dict:
         "days_sampled": len(highs),
     }
     cache.save("weather", key, {"airport": airport, "month": month}, result)
-    return result
+    return slim_weather(result)
+
+
+def in_thread(fn):
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        return await asyncio.to_thread(fn, *args, **kwargs)
+
+    return wrapper
+
+
+server.tool()(in_thread(search_flights))
+server.tool()(in_thread(get_typical_weather))
 
 
 if __name__ == "__main__":

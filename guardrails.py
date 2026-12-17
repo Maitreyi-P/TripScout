@@ -76,8 +76,7 @@ class Guardrails:
                 "price_usd": o.price_usd,
                 "stops": o.stops,
                 "airlines": o.airlines,
-                "departure": o.departure,
-                "arrival": o.arrival,
+                "outbound_departure": o.outbound_departure,
             }
             for field, value in claimed.items():
                 if value != real[field]:

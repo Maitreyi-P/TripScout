@@ -15,9 +15,15 @@ def _path(kind: str, key: str) -> Path:
     return CACHE_DIR / f"{kind}_{key}.json"
 
 
-def save(kind: str, key: str, args: dict, result: dict) -> None:
+def flights_key(origin: str, destination: str, depart_date: str, return_date: str, nonstop: bool) -> str:
+    return f"{origin}_{destination}_{depart_date}_{return_date}_{'nonstop' if nonstop else 'any'}"
+
+
+def save(kind: str, key: str, args: dict, result: dict, url: str | None = None) -> None:
     CACHE_DIR.mkdir(exist_ok=True)
     data = {"saved_at": datetime.now().isoformat(timespec="seconds"), "args": args, "result": result}
+    if url:
+        data["url"] = url
     _path(kind, key).write_text(json.dumps(data, indent=2))
 
 
@@ -26,6 +32,14 @@ def load(kind: str, key: str) -> dict | None:
     if not path.exists():
         return None
     return json.loads(path.read_text())["result"]
+
+
+def booking_url(option_id: str) -> str | None:
+    for path in CACHE_DIR.glob("flights_*.json"):
+        data = json.loads(path.read_text())
+        if data.get("url") and any(o["option_id"] == option_id for o in data["result"]["options"]):
+            return data["url"]
+    return None
 
 
 def miss_error(what: str) -> dict:

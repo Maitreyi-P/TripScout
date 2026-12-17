@@ -1,17 +1,21 @@
+import asyncio
 import json
+import math
 import os
+import re
 import sys
+import time
 from pathlib import Path
 
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
-from openai import AsyncOpenAI
+from openai import APIConnectionError, AsyncOpenAI, BadRequestError, InternalServerError, RateLimitError
 
 from local_tools import get_weekends
 from cache import get_mode
 from events import emit
 from guardrails import MAX_STEPS, Guardrails, fallback_plan, warn
-from plan import TripPlan, tool_schema
+from plan import TripPlan, strip_titles, tool_schema
 from system_prompt import build_system_prompt
 from tracing import Tracer
 
@@ -44,10 +48,7 @@ def summarize(name: str, result: dict | list) -> str:
         stops = "nonstop" if best["stops"] == 0 else f"{best['stops']} stop(s)"
         return f"{len(options)} options, cheapest ${best['price_usd']} ({', '.join(best['airlines'])}, {stops})"
     if name == "get_typical_weather":
-        return (
-            f"{result['city']}: high {result['avg_high_f']}F / low {result['avg_low_f']}F, "
-            f"{result['rainy_days']} rainy days"
-        )
+        return f"high {result['avg_high_f']}F / low {result['avg_low_f']}F, {result['rainy_days']} rainy days"
     if name == "get_weekends":
         return f"{len(result)} weekends: " + ", ".join(w["depart"] for w in result)
     return json.dumps(result)[:100]
@@ -78,25 +79,91 @@ def parse_args(raw: str | None) -> dict:
     return args if isinstance(args, dict) else {}
 
 
+MAX_WAIT = 120
+
+
+class Stats:
+    def __init__(self):
+        self.prompt = self.completion = self.calls = 0
+        self.waited = 0.0
+
+
+def retry_wait(error: RateLimitError) -> float:
+    header = error.response.headers.get("retry-after")
+    if header:
+        try:
+            return float(header)
+        except ValueError:
+            pass
+    match = re.search(r"try again in ([\dhms.]+)", str(error))
+    if match:
+        units = {"h": 3600, "m": 60, "s": 1, "ms": 0.001}
+        total = sum(float(v) * units[u] for v, u in re.findall(r"([\d.]+)(ms|h|m|s)", match.group(1)))
+        if total:
+            return total
+    return 10.0
+
+
+async def chat(llm: AsyncOpenAI, stats: Stats, **kwargs):
+    for attempt in range(5):
+        try:
+            response = await llm.chat.completions.create(**kwargs)
+        except RateLimitError as e:
+            wait = math.ceil(retry_wait(e)) + 1
+            if attempt == 4 or wait > MAX_WAIT:
+                raise RuntimeError(f"Groq rate limit reached (needs a {wait}s wait). Try again later.") from e
+            emit("wait", f"Waiting for Groq rate limit ({wait}s)...")
+        except (APIConnectionError, InternalServerError):
+            if attempt >= 2:
+                raise
+            wait = 2
+            emit("wait", f"Groq connection problem, retrying ({wait}s)...")
+        else:
+            stats.calls += 1
+            if response.usage:
+                stats.prompt += response.usage.prompt_tokens
+                stats.completion += response.usage.completion_tokens
+            return response
+        await asyncio.sleep(wait)
+        stats.waited += wait
+
+
 async def run_agent(user_request: str, tracer: Tracer | None = None) -> TripPlan:
     tracer = tracer or Tracer()
+    stats = Stats()
+    started = time.monotonic()
     tracer.log("run_start", request=user_request, mode=get_mode(), model=MODEL)
-    plan = await _run(user_request, tracer)
+    try:
+        plan = await _run(user_request, tracer, stats)
+    except ExceptionGroup as group:
+        error = group
+        while isinstance(error, ExceptionGroup):
+            error = error.exceptions[0]
+        raise error from None
+    elapsed = time.monotonic() - started
+    summary = (
+        f"Tokens: {stats.prompt:,} prompt + {stats.completion:,} completion = {stats.prompt + stats.completion:,} "
+        f"| Model calls: {stats.calls} | Time: {elapsed:.0f}s (rate-limit waits: {stats.waited:.0f}s)"
+    )
     tracer.log("final_plan", plan=plan.model_dump())
+    tracer.log("run_stats", prompt_tokens=stats.prompt, completion_tokens=stats.completion,
+               model_calls=stats.calls, seconds=round(elapsed, 1), waited=round(stats.waited, 1))
+    emit("stats", summary)
     emit("trace", str(tracer.path.relative_to(ROOT)))
     return plan
 
 
-async def _run(user_request: str, tracer: Tracer) -> TripPlan:
+async def _run(user_request: str, tracer: Tracer, stats: Stats) -> TripPlan:
     server = StdioServerParameters(
         command=sys.executable,
         args=["-m", "mcp_server.server"],
         cwd=str(ROOT),
         env={"TRIPSCOUT_MODE": get_mode()},
     )
-    llm = AsyncOpenAI(base_url="https://api.groq.com/openai/v1", api_key=os.environ["GROQ_API_KEY"])
+    llm = AsyncOpenAI(base_url="https://api.groq.com/openai/v1", api_key=os.environ["GROQ_API_KEY"], max_retries=0)
     guard = Guardrails()
     nudged = False
+    tool_errors = 0
     messages = [
         {"role": "system", "content": build_system_prompt()},
         {"role": "user", "content": user_request},
@@ -110,7 +177,7 @@ async def _run(user_request: str, tracer: Tracer) -> TripPlan:
                 "function": {
                     "name": t.name,
                     "description": t.description or "",
-                    "parameters": t.input_schema,
+                    "parameters": strip_titles(t.input_schema),
                 },
             }
             for t in mcp_tools
@@ -122,9 +189,23 @@ async def _run(user_request: str, tracer: Tracer) -> TripPlan:
                 warn(f"step {step}/{MAX_STEPS}: forcing the agent to submit its plan")
                 extra["tool_choice"] = {"type": "function", "function": {"name": "submit_plan"}}
 
-            response = await llm.chat.completions.create(
-                model=MODEL, max_tokens=4096, tools=tools, messages=messages, **extra
-            )
+            try:
+                response = await chat(
+                    llm, stats, model=MODEL, max_tokens=4096, tools=tools, messages=messages, **extra
+                )
+            except BadRequestError as e:
+                if "tool call validation failed" not in str(e):
+                    raise
+                tool_errors += 1
+                if tool_errors > 2:
+                    warn("the model keeps producing invalid tool calls; giving up")
+                    return fallback_plan("The model kept producing invalid tool calls.")
+                detail = str(e)[str(e).find("errors:"):][:300] if "errors:" in str(e) else str(e)[:300]
+                warn(f"Groq rejected a tool call ({detail}); asking the model to fix it")
+                messages.append(
+                    {"role": "user", "content": f"Your last tool call was invalid ({detail}). Call it again so it matches the tool schema exactly."}
+                )
+                continue
             message = response.choices[0].message
             text = message.content or ""
 
@@ -157,37 +238,41 @@ async def _run(user_request: str, tracer: Tracer) -> TripPlan:
                 }
             )
 
-            calls = sorted(message.tool_calls, key=lambda c: c.function.name == "submit_plan")
-            for call in calls:
-                name = call.function.name
-                args = parse_args(call.function.arguments)
+            tool_calls = [c for c in message.tool_calls if c.function.name != "submit_plan"]
+            submit_calls = [c for c in message.tool_calls if c.function.name == "submit_plan"]
+
+            pending = []
+            for call in tool_calls:
+                name, args = call.function.name, parse_args(call.function.arguments)
                 blocked = guard.check_call(name)
+                emit("call", f"{name}({', '.join(f'{k}={v!r}' for k, v in args.items())})")
+                pending.append((call, name, args, blocked))
 
-                if name == "submit_plan" and not blocked:
-                    emit("call", f"submit_plan(status={args.get('status')!r}, {len(args.get('options') or [])} option(s))")
-                    plan, problems = guard.check_plan(args)
-                    tracer.log("tool_call", step=step, name=name, args=args,
-                               result={"accepted": not problems, "problems": problems})
-                    if plan:
-                        emit("result", "plan accepted" if not problems else "plan rejected twice")
-                        return plan
-                    emit("result", f"plan rejected: {len(problems)} problem(s)")
-                    result = {
-                        "error": "Plan rejected. Fix these problems and call submit_plan once more.",
-                        "problems": problems,
-                    }
-                else:
-                    arg_str = ", ".join(f"{k}={v!r}" for k, v in args.items())
-                    emit("call", f"{name}({arg_str})")
-                    if blocked:
-                        result = {"error": blocked}
-                    else:
-                        result, _ = await run_tool(client, name, args)
-                        if name == "search_flights":
-                            guard.record_search(args, result)
-                    emit("result", summarize(name, result))
-                    tracer.log("tool_call", step=step, name=name, args=args, result=result, blocked=bool(blocked))
+            async def execute(name, args, blocked):
+                return {"error": blocked} if blocked else (await run_tool(client, name, args))[0]
 
+            results = await asyncio.gather(*(execute(n, a, b) for _, n, a, b in pending))
+            for (call, name, args, blocked), result in zip(pending, results):
+                if name == "search_flights" and not blocked:
+                    guard.record_search(args, result)
+                emit("result", summarize(name, result))
+                tracer.log("tool_call", step=step, name=name, args=args, result=result, blocked=bool(blocked))
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)})
+
+            for call in submit_calls:
+                args = parse_args(call.function.arguments)
+                emit("call", f"submit_plan(status={args.get('status')!r}, {len(args.get('options') or [])} option(s))")
+                plan, problems = guard.check_plan(args)
+                tracer.log("tool_call", step=step, name="submit_plan", args=args,
+                           result={"accepted": not problems, "problems": problems})
+                if plan:
+                    emit("result", "plan accepted" if not problems else "plan rejected twice")
+                    return plan
+                emit("result", f"plan rejected: {len(problems)} problem(s)")
+                result = {
+                    "error": "Plan rejected. Fix these problems and call submit_plan once more.",
+                    "problems": problems,
+                }
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)})
 
     warn(f"step limit of {MAX_STEPS} reached without a valid plan")
