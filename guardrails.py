@@ -1,16 +1,15 @@
 from pydantic import ValidationError
 
+from events import emit
 from plan import TripPlan
 
 MAX_SEARCHES = 8
 MAX_STEPS = 15
 ALLOWED_TOOLS = {"search_flights", "get_typical_weather", "get_weekends", "submit_plan"}
 
-YELLOW, RESET = "\033[33m", "\033[0m"
-
 
 def warn(message: str) -> None:
-    print(f"{YELLOW}! guardrail: {message}{RESET}")
+    emit("guardrail", message)
 
 
 def fallback_plan(message: str) -> TripPlan:

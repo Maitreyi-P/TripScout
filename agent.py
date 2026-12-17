@@ -9,6 +9,7 @@ from openai import AsyncOpenAI
 
 from local_tools import get_weekends
 from cache import get_mode
+from events import emit
 from guardrails import MAX_STEPS, Guardrails, fallback_plan, warn
 from plan import TripPlan, tool_schema
 from system_prompt import build_system_prompt
@@ -82,7 +83,7 @@ async def run_agent(user_request: str, tracer: Tracer | None = None) -> TripPlan
     tracer.log("run_start", request=user_request, mode=get_mode(), model=MODEL)
     plan = await _run(user_request, tracer)
     tracer.log("final_plan", plan=plan.model_dump())
-    print(f"\033[2mTrace: {tracer.path.relative_to(ROOT)}\033[0m")
+    emit("trace", str(tracer.path.relative_to(ROOT)))
     return plan
 
 
@@ -140,7 +141,7 @@ async def _run(user_request: str, tracer: Tracer) -> TripPlan:
                 continue
 
             if text.strip():
-                print(f"\n{text.strip()}\n")
+                emit("text", text.strip())
             messages.append(
                 {
                     "role": "assistant",
@@ -163,28 +164,28 @@ async def _run(user_request: str, tracer: Tracer) -> TripPlan:
                 blocked = guard.check_call(name)
 
                 if name == "submit_plan" and not blocked:
-                    print(f"→ submit_plan(status={args.get('status')!r}, {len(args.get('options') or [])} option(s))")
+                    emit("call", f"submit_plan(status={args.get('status')!r}, {len(args.get('options') or [])} option(s))")
                     plan, problems = guard.check_plan(args)
                     tracer.log("tool_call", step=step, name=name, args=args,
                                result={"accepted": not problems, "problems": problems})
                     if plan:
-                        print("  ← plan accepted" if not problems else "  ← plan rejected twice")
+                        emit("result", "plan accepted" if not problems else "plan rejected twice")
                         return plan
-                    print(f"  ← plan rejected: {len(problems)} problem(s)")
+                    emit("result", f"plan rejected: {len(problems)} problem(s)")
                     result = {
                         "error": "Plan rejected. Fix these problems and call submit_plan once more.",
                         "problems": problems,
                     }
                 else:
                     arg_str = ", ".join(f"{k}={v!r}" for k, v in args.items())
-                    print(f"→ {name}({arg_str})")
+                    emit("call", f"{name}({arg_str})")
                     if blocked:
                         result = {"error": blocked}
                     else:
                         result, _ = await run_tool(client, name, args)
                         if name == "search_flights":
                             guard.record_search(args, result)
-                    print(f"  ← {summarize(name, result)}")
+                    emit("result", summarize(name, result))
                     tracer.log("tool_call", step=step, name=name, args=args, result=result, blocked=bool(blocked))
 
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)})
