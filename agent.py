@@ -8,6 +8,8 @@ from mcp.client.stdio import StdioServerParameters
 from openai import AsyncOpenAI
 
 from local_tools import get_weekends
+from guardrails import MAX_STEPS, Guardrails, fallback_plan, warn
+from plan import TripPlan, tool_schema
 from system_prompt import build_system_prompt
 
 MODEL = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-120b"
@@ -54,7 +56,10 @@ async def run_tool(client: Client, name: str, args: dict) -> tuple[dict | list, 
             return get_weekends(**args), False
         except Exception as e:
             return {"error": str(e)}, True
-    result = await client.call_tool(name, args)
+    try:
+        result = await client.call_tool(name, args)
+    except Exception as e:
+        return {"error": f"Tool call failed: {e}"}, True
     text = "".join(block.text for block in result.content if hasattr(block, "text"))
     try:
         return json.loads(text), result.is_error
@@ -62,11 +67,21 @@ async def run_tool(client: Client, name: str, args: dict) -> tuple[dict | list, 
         return {"error": text}, True
 
 
-async def run_agent(user_request: str) -> str:
+def parse_args(raw: str | None) -> dict:
+    try:
+        args = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return args if isinstance(args, dict) else {}
+
+
+async def run_agent(user_request: str) -> TripPlan:
     server = StdioServerParameters(
         command=sys.executable, args=["-m", "mcp_server.server"], cwd=str(ROOT)
     )
     llm = AsyncOpenAI(base_url="https://api.groq.com/openai/v1", api_key=os.environ["GROQ_API_KEY"])
+    guard = Guardrails()
+    nudged = False
     messages = [
         {"role": "system", "content": build_system_prompt()},
         {"role": "user", "content": user_request},
@@ -84,20 +99,34 @@ async def run_agent(user_request: str) -> str:
                 },
             }
             for t in mcp_tools
-        ] + [WEEKENDS_TOOL]
+        ] + [WEEKENDS_TOOL, tool_schema()]
 
-        while True:
+        for step in range(1, MAX_STEPS + 1):
+            extra = {}
+            if step == MAX_STEPS:
+                warn(f"step {step}/{MAX_STEPS}: forcing the agent to submit its plan")
+                extra["tool_choice"] = {"type": "function", "function": {"name": "submit_plan"}}
+
             response = await llm.chat.completions.create(
-                model=MODEL, max_tokens=4096, tools=tools, messages=messages
+                model=MODEL, max_tokens=4096, tools=tools, messages=messages, **extra
             )
             message = response.choices[0].message
             text = message.content or ""
 
             if not message.tool_calls:
-                return text
+                if nudged:
+                    warn("agent replied with text again; giving up")
+                    return fallback_plan("The agent did not submit a plan.")
+                nudged = True
+                warn("agent replied with text instead of submit_plan; asking it to submit")
+                messages.append({"role": "assistant", "content": text or "(no reply)"})
+                messages.append(
+                    {"role": "user", "content": "Finish by calling the submit_plan tool. Do not reply with plain text."}
+                )
+                continue
+
             if text.strip():
                 print(f"\n{text.strip()}\n")
-
             messages.append(
                 {
                     "role": "assistant",
@@ -113,16 +142,35 @@ async def run_agent(user_request: str) -> str:
                 }
             )
 
-            for call in message.tool_calls:
+            calls = sorted(message.tool_calls, key=lambda c: c.function.name == "submit_plan")
+            for call in calls:
                 name = call.function.name
-                try:
-                    args = json.loads(call.function.arguments or "{}")
-                except json.JSONDecodeError:
-                    args = {}
-                arg_str = ", ".join(f"{k}={v!r}" for k, v in args.items())
-                print(f"→ {name}({arg_str})")
-                result, _ = await run_tool(client, name, args)
-                print(f"  ← {summarize(name, result)}")
-                messages.append(
-                    {"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)}
-                )
+                args = parse_args(call.function.arguments)
+                blocked = guard.check_call(name)
+
+                if name == "submit_plan" and not blocked:
+                    print(f"→ submit_plan(status={args.get('status')!r}, {len(args.get('options') or [])} option(s))")
+                    plan, problems = guard.check_plan(args)
+                    if plan:
+                        print("  ← plan accepted" if not problems else "  ← plan rejected twice")
+                        return plan
+                    print(f"  ← plan rejected: {len(problems)} problem(s)")
+                    result = {
+                        "error": "Plan rejected. Fix these problems and call submit_plan once more.",
+                        "problems": problems,
+                    }
+                else:
+                    arg_str = ", ".join(f"{k}={v!r}" for k, v in args.items())
+                    print(f"→ {name}({arg_str})")
+                    if blocked:
+                        result = {"error": blocked}
+                    else:
+                        result, _ = await run_tool(client, name, args)
+                        if name == "search_flights":
+                            guard.record_search(args, result)
+                    print(f"  ← {summarize(name, result)}")
+
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)})
+
+    warn(f"step limit of {MAX_STEPS} reached without a valid plan")
+    return fallback_plan(f"Stopped after {MAX_STEPS} steps without a verified plan.")
