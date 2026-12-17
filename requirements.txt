@@ -1,6 +1,6 @@
 fast-flights==3.1.0
 mcp==2.3.0
-anthropic
+openai
 pydantic
 python-dotenv
 httpx
