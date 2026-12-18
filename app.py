@@ -13,7 +13,7 @@ from agent import MODEL, run_agent
 from cache import MODES, booking_url, get_mode
 from guardrails import MAX_SEARCHES, MAX_STEPS
 
-st.set_page_config(page_title="TripScout", page_icon="✈️", layout="centered")
+st.set_page_config(page_title="TripScout", page_icon="🧭", layout="centered")
 
 EXAMPLES = {
     "Weekend, nonstop": "Weekend trip from Chicago Feb 12-14 2027 under $450, nonstop",
@@ -23,48 +23,65 @@ EXAMPLES = {
 
 CSS = """
 <style>
+@import url("https://fonts.googleapis.com/css2?family=Sorts+Mill+Goudy&family=Open+Sans:wght@400;500;600&display=swap");
+html, body, .stApp, p, li, label, button, textarea {font-family: "Open Sans", sans-serif;}
+[data-testid="stIconMaterial"], .material-icons {font-family: "Material Symbols Rounded" !important;}
+h1, h2, h3, h4, .city {font-family: "Sorts Mill Goudy", Georgia, serif !important; font-weight: 400 !important;}
 #MainMenu, footer {visibility: hidden;}
-.hero {background: linear-gradient(135deg, #4f46e5 0%, #0ea5e9 100%); color: #fff; border-radius: 18px;
-       padding: 28px 30px; margin-bottom: 18px; box-shadow: 0 8px 24px rgba(79,70,229,.25);}
-.hero h1 {margin: 0; font-size: 2.2rem; color: #fff; padding: 0;}
+.stApp {background: url("app/static/background.webp") center / cover fixed no-repeat;}
+[data-testid="stHeader"] {background: transparent;}
+[data-testid="stMainBlockContainer"] {background: rgba(253,248,239,.9); backdrop-filter: blur(6px); border-radius: 20px;
+       margin-top: 24px; margin-bottom: 24px; padding: 32px 36px; box-shadow: 0 10px 40px rgba(0,0,0,.25);}
+[data-testid="stSidebar"] {background: #f6efe2; border-right: 1px solid rgba(20,184,166,.35);}
+[data-testid="stTextArea"] textarea {background: #ffffff; border: 1px solid rgba(20,184,166,.45); color: #12312d;}
+[data-testid="stTextArea"] textarea:focus {border-color: #2dd4bf; box-shadow: 0 0 0 2px rgba(45,212,191,.3);}
+[data-testid="stBaseButton-secondary"] {background: rgba(20,184,166,.12); border: 1px solid rgba(20,184,166,.5); color: #115e59;}
+[data-testid="stBaseButton-secondary"]:hover {background: rgba(20,184,166,.25); border-color: #2dd4bf; color: #0f766e;}
+[data-testid="stBaseButton-primary"] {background: linear-gradient(135deg, #115e59, #14b8a6); border: none; color: #fff; font-weight: 600;}
+[data-testid="stBaseButton-primary"] p, [data-testid="stBaseButton-primary"] span {color: #fff !important;}
+[data-testid="stBaseButton-primary"]:hover {filter: brightness(1.12);}
+[data-testid="stStatusWidget"], [data-testid="stExpander"], [data-testid="stStatus"] {border: 1px solid rgba(20,184,166,.35) !important; background: #ffffff; border-radius: 12px;}
+.hero {text-align: center; background: linear-gradient(135deg, #115e59 0%, #0f766e 50%, #14b8a6 100%); color: #fff; border-radius: 18px;
+       padding: 28px 30px; margin-bottom: 18px; box-shadow: 0 8px 30px rgba(15,118,110,.45);}
+.hero h1 {margin: 0; font-size: 3rem; letter-spacing: 2px; color: #fff; padding: 0;}
 .hero p {margin: 6px 0 0; opacity: .92; font-size: 1.05rem;}
-.card {background: rgba(128,128,128,.07); border: 1px solid rgba(128,128,128,.25); border-radius: 14px;
+.card {background: #ffffff; border: 1px solid rgba(20,184,166,.35); border-left: 4px solid #14b8a6; border-radius: 14px;
        padding: 16px 18px; margin: 12px 0;}
 .opt {display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap;}
-.rank {background: linear-gradient(135deg, #4f46e5, #0ea5e9); color: #fff; font-weight: 700; border-radius: 10px;
+.rank {background: linear-gradient(135deg, #115e59, #14b8a6); color: #fff; font-weight: 700; border-radius: 10px;
        min-width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; font-size: 1.1rem;}
 .opt .main {flex: 1; min-width: 220px;}
-.city {font-size: 1.25rem; font-weight: 700;}
-.code {font-size: .8rem; font-weight: 600; opacity: .65; border: 1px solid rgba(128,128,128,.5); border-radius: 6px;
+.city {font-size: 1.5rem; font-weight: 700;}
+.code {font-size: .8rem; font-weight: 600; color: #0f766e; border: 1px solid rgba(45,212,191,.55); border-radius: 6px;
        padding: 1px 6px; margin-left: 6px; vertical-align: middle;}
 .meta {opacity: .85; margin-top: 4px;}
 .wx {margin-top: 8px;}
 .why {margin-top: 8px; font-style: italic; opacity: .9;}
-.price {text-align: right; font-size: 2rem; font-weight: 800; line-height: 1;}
-.price span {display: block; font-size: .75rem; font-weight: 500; opacity: .65; margin-top: 4px;}
+.price {text-align: right; font-size: 2rem; font-weight: 800; line-height: 1; color: #ea580c;}
+.price span {display: block; font-size: .75rem; font-weight: 500; color: #12312d; opacity: .65; margin-top: 4px;}
 .pill {display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: .78rem; font-weight: 600; margin-right: 6px;}
-.p-good {background: rgba(34,197,94,.18); color: #16a34a;}
-.p-stop {background: rgba(245,158,11,.2); color: #d97706;}
+.p-good {background: rgba(34,197,94,.18); color: #15803d;}
+.p-stop {background: rgba(245,158,11,.2); color: #b45309;}
 .badge {display: inline-block; border-radius: 999px; padding: 4px 14px; font-weight: 700; font-size: .9rem;}
-.b-ok {background: rgba(34,197,94,.18); color: #16a34a;}
-.b-warn {background: rgba(245,158,11,.2); color: #d97706;}
-.b-bad {background: rgba(239,68,68,.18); color: #dc2626;}
+.b-ok {background: rgba(34,197,94,.18); color: #15803d;}
+.b-warn {background: rgba(245,158,11,.2); color: #b45309;}
+.b-bad {background: rgba(239,68,68,.18); color: #b91c1c;}
 .msg {font-size: 1.1rem; margin: 10px 0 6px;}
-.chip {display: inline-block; background: rgba(79,70,229,.12); color: #6366f1; border-radius: 8px; padding: 3px 10px;
-       font-size: .82rem; margin: 2px 6px 2px 0;}
-.itin h4 {margin: 0 0 4px;}
-.itin .note {display: inline-block; background: rgba(245,158,11,.2); color: #d97706; border-radius: 6px;
+.chip {display: inline-block; background: rgba(20,184,166,.2); color: #0f766e; border: 1px solid rgba(20,184,166,.4);
+       border-radius: 8px; padding: 3px 10px; font-size: .82rem; margin: 2px 6px 2px 0;}
+.itin h4 {margin: 0 0 4px; color: #0f766e;}
+.itin .note {display: inline-block; background: rgba(245,158,11,.2); color: #b45309; border-radius: 6px;
              padding: 1px 8px; font-size: .78rem; font-weight: 600; margin-bottom: 8px;}
 .itin li {margin: 4px 0;}
 .evlog {font-size: .9rem;}
 .ev {display: flex; gap: 8px; padding: 5px 10px; border-radius: 8px; margin: 3px 0; align-items: baseline;}
-.ev-call {background: rgba(59,130,246,.12); font-family: ui-monospace, Menlo, monospace; font-size: .82rem;}
+.ev-call {background: rgba(20,184,166,.18); color: #115e59; font-family: ui-monospace, Menlo, monospace; font-size: .82rem;}
 .ev-result {background: rgba(34,197,94,.12); margin-left: 22px;}
-.ev-bad {background: rgba(239,68,68,.14); margin-left: 22px;}
+.ev-bad {background: rgba(239,68,68,.16); margin-left: 22px;}
 .ev-guardrail {background: rgba(245,158,11,.22); font-weight: 600;}
 .ev-text {opacity: .75; font-style: italic;}
 .ev-wait {background: rgba(245,158,11,.14); font-weight: 600;}
-.book {display: inline-block; margin-top: 10px; background: linear-gradient(135deg, #4f46e5, #0ea5e9); color: #fff !important;
+.book {display: inline-block; margin-top: 10px; background: linear-gradient(135deg, #115e59, #14b8a6); color: #fff !important;
        text-decoration: none; border-radius: 8px; padding: 6px 14px; font-size: .85rem; font-weight: 600;}
 </style>
 """
@@ -155,7 +172,7 @@ def show_plan(plan) -> None:
 
 st.markdown(CSS, unsafe_allow_html=True)
 st.markdown(
-    '<div class="hero"><h1>✈️ TripScout</h1>'
+    '<div class="hero"><h1>TripScout</h1>'
     "<p>Cheap weekend trips, checked against real flight prices and weather.</p></div>",
     unsafe_allow_html=True,
 )

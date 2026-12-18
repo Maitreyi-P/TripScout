@@ -1,9 +1,14 @@
 [theme]
-primaryColor = "#4f46e5"
+base = "light"
+primaryColor = "#14b8a6"
+backgroundColor = "#fdf8ef"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#12312d"
 font = "sans serif"
 
 [server]
 address = "localhost"
+enableStaticServing = true
 
 [browser]
 gatherUsageStats = false

@@ -194,13 +194,15 @@ async def _run(user_request: str, tracer: Tracer, stats: Stats) -> TripPlan:
                     llm, stats, model=MODEL, max_tokens=4096, tools=tools, messages=messages, **extra
                 )
             except BadRequestError as e:
-                if "tool call validation failed" not in str(e):
+                if "tool call validation failed" not in str(e) and "Parsing failed" not in str(e):
                     raise
                 tool_errors += 1
                 if tool_errors > 2:
                     warn("the model keeps producing invalid tool calls; giving up")
                     return fallback_plan("The model kept producing invalid tool calls.")
                 detail = str(e)[str(e).find("errors:"):][:300] if "errors:" in str(e) else str(e)[:300]
+                if "Parsing failed" in str(e):
+                    detail = "the output could not be parsed"
                 warn(f"Groq rejected a tool call ({detail}); asking the model to fix it")
                 messages.append(
                     {"role": "user", "content": f"Your last tool call was invalid ({detail}). Call it again so it matches the tool schema exactly."}
